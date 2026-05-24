@@ -1,0 +1,108 @@
+services:
+  spark:
+    image: bitnami/spark:3.5
+    container_name: iceberg-spark
+    environment:
+      - SPARK_MODE=master
+      - SPARK_MASTER_HOST=spark
+      - SPARK_CONF_DIR=/opt/bitnami/spark/conf
+    ports:
+      - "8080:8080"
+      - "7077:7077"
+    volumes:
+      - ./configs/spark-defaults.conf:/opt/bitnami/spark/conf/spark-defaults.conf
+      - ./src:/opt/spark-apps/src
+      - ./scripts:/opt/spark-apps/scripts
+    depends_on:
+      minio:
+        condition: service_healthy
+      nessie:
+        condition: service_healthy
+    networks:
+      - lakehouse
+
+  spark-worker:
+    image: bitnami/spark:3.5
+    container_name: iceberg-spark-worker
+    environment:
+      - SPARK_MODE=worker
+      - SPARK_MASTER_URL=spark://spark:7077
+      - SPARK_WORKER_MEMORY=4g
+      - SPARK_WORKER_CORES=2
+    depends_on:
+      - spark
+    networks:
+      - lakehouse
+
+  minio:
+    image: minio/minio:latest
+    container_name: iceberg-minio
+    environment:
+      MINIO_ROOT_USER: admin
+      MINIO_ROOT_PASSWORD: password123
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - lakehouse
+
+  minio-init:
+    image: minio/mc:latest
+    container_name: iceberg-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set myminio http://minio:9000 admin password123;
+      mc mb myminio/warehouse --ignore-existing;
+      mc policy set public myminio/warehouse;
+      exit 0;
+      "
+    networks:
+      - lakehouse
+
+  nessie:
+    image: projectnessie/nessie:0.77.1
+    container_name: iceberg-nessie
+    ports:
+      - "19120:19120"
+    environment:
+      - nessie.version.store.type=IN_MEMORY
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:19120/api/v1/config"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - lakehouse
+
+  dremio:
+    image: dremio/dremio-oss:latest
+    container_name: iceberg-dremio
+    ports:
+      - "9047:9047"
+      - "31010:31010"
+      - "32010:32010"
+    environment:
+      - DREMIO_JAVA_SERVER_EXTRA_OPTS=-Dpaths.dist=file:///opt/dremio/data/dist
+    volumes:
+      - dremio_data:/opt/dremio/data
+    networks:
+      - lakehouse
+
+volumes:
+  minio_data:
+  dremio_data:
+
+networks:
+  lakehouse:
+    driver: bridge
